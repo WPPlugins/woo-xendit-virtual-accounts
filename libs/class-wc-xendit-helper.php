@@ -288,7 +288,7 @@ final class WC_Xendit_PG_Helper
         global $wc_xendit_pg;
         $payment_methods = [];
 
-        $xendit_payments = $wc_xendit_pg->woocommerce_xendit_payment_settings();
+        $xendit_payments = $wc_xendit_pg->xendit_payment_gateway_settings();
         foreach ($xendit_payments as $payment_class) {
             // WC_Xendit_CC_Addons used for subscription
             // but the main class is WC_Xendit_CC

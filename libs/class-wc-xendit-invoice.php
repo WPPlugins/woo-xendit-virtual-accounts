@@ -6,7 +6,7 @@ if (!defined('ABSPATH')) {
 class WC_Xendit_Invoice extends WC_Payment_Gateway
 {
     const DEFAULT_MAXIMUM_AMOUNT = 1000000000;
-    const DEFAULT_MINIMUM_AMOUNT = 10000;
+    const DEFAULT_MINIMUM_AMOUNT = 1;
     const DEFAULT_EXTERNAL_ID_VALUE = 'woocommerce-xendit';
     const DEFAULT_CHECKOUT_FLOW = 'CHECKOUT_PAGE';
 
@@ -112,7 +112,8 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
      */
     public function __construct()
     {
-        global $woocommerce;
+        // check constants of XENDIT_ENV
+        $env = !empty(XENDIT_ENV) ? XENDIT_ENV : 'production';
 
         $this->id = 'xendit_gateway';
         $this->has_fields = true;
@@ -155,22 +156,11 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
         $this->publishable_key = $this->developmentmode == 'yes' ? $this->get_option('api_key_dev') : $this->get_option('api_key');
         $this->secret_key = $this->developmentmode == 'yes' ? $this->get_option('secret_key_dev') : $this->get_option('secret_key');
 
-        $this->xenditClass = new WC_Xendit_PG_API();
+        $this->xenditClass = new WC_Xendit_PG_API($env);
         $this->oauth_data = WC_Xendit_Oauth::getXenditOAuth();
 
-        // Generate Validation Key
-        if (empty(WC_Xendit_Oauth::getValidationKey())) {
-            $key = md5(wp_rand());
-            WC_Xendit_Oauth::updateValidationKey($key);
-        }
-
         // Generate OAuth link
-        $this->oauth_link = "https://dashboard.xendit.co/oauth/authorize";
-        $this->oauth_link .= "?client_id=906468d0-fefd-4179-ba4e-407ef194ab85"; // initiate with prod client
-        $this->oauth_link .= "&response_type=code&state=WOOCOMMERCE|"
-            . WC_Xendit_Oauth::getValidationKey() . "|"
-            . home_url() . "?wc-api=wc_xendit_oauth|".WC_XENDIT_PG_VERSION;
-        $this->oauth_link .= "&redirect_uri=https://tpi-gateway.xendit.co/tpi/authorization/xendit/redirect/v2";
+        $this->oauth_link = $this->get_oauth_link();
 
         add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options'));
         add_action('woocommerce_receipt_' . $this->id, array(&$this, 'receipt_page'));
@@ -182,6 +172,44 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
 
         // Init payment channels
         $this->init_activate_payment_channel();
+    }
+
+    /**
+     * Get Xendit Oauth Link URL
+     * @return string
+     */
+    public function get_oauth_link() {
+        $tpi_gateway_url = $this->xenditClass->get_tpi_gateway_domain_url();
+
+        $dashboard_url = XENDIT_ENV == 'staging' 
+            ? XENDIT_DASHBOARD_URL_STAGING 
+            : XENDIT_DASHBOARD_URL_PRODUCTION;
+        
+
+        $app_client_id = XENDIT_ENV == 'staging' 
+            ? XENDIT_OAUTH_CLIENT_ID_STAGING
+            : XENDIT_OAUTH_CLIENT_ID_PRODUCTION;
+
+        // Generate Validation Key
+        if (empty(WC_Xendit_Oauth::getValidationKey())) {
+            $key = md5(wp_rand());
+            WC_Xendit_Oauth::updateValidationKey($key);
+        }
+
+        $validation_key = WC_Xendit_Oauth::getValidationKey();
+
+        $redirect_uri =  sprintf("%1s%2s", $tpi_gateway_url, XENDIT_OAUTH_REDIRECTION_URL_PATH);
+
+        return esc_url_raw(
+            sprintf(
+                '%1s/oauth/authorize?client_id=%2s&response_type=code&state=WOOCOMMERCE|%3s|%4s?wc-api=wc_xendit_oauth|%5s&redirect_uri=%6s',
+                $dashboard_url,
+                $app_client_id,
+                $validation_key,
+                home_url(),
+                WC_XENDIT_PG_VERSION,
+                $redirect_uri
+            ));
     }
 
     /**
@@ -383,7 +411,7 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
             echo wp_kses($full_content, $allowed_html);
         } else {
             $content = "<button class='components-button is-secondary' disabled>" . esc_html__('Connected', 'woo-xendit-virtual-accounts') . "</button>";
-            $content .= "<button class='components-button is-secondary' id='woocommerce_xendit_gateway_disconect_button'>" . esc_html__('Disconnect', 'woo-xendit-virtual-accounts') . "</button>";
+            $content .= sprintf("<button class='components-button is-secondary' id='woocommerce_%1s_disconect_button'>" . esc_html__('Disconnect', 'woo-xendit-virtual-accounts') . "</button>", $this->id);
 
             $disconnect_allowed_html =[
                 'button' => [
@@ -483,7 +511,7 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
                 <?php endif ?>
 
                 // Disconect action
-                let disconect_button = $('#woocommerce_xendit_gateway_disconect_button');
+                let disconect_button = $('#woocommerce_<?php echo esc_html($this->id) ?>_disconect_button');
                 disconect_button.on('click', function (e) {
                     e.preventDefault();
                     new swal({
@@ -550,7 +578,7 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
                 });
 
                 // Change send data value
-                let send_data_button = $('#woocommerce_xendit_gateway_send_site_data_button');
+                let send_data_button = $('#woocommerce_<?php echo esc_html($this->id) ?>_send_site_data_button');
                 send_data_button.val('<?php echo esc_html(__('Send site data to Xendit', 'woo-xendit-virtual-accounts')); ?>');
 
                 send_data_button.on('click', function (e) {
@@ -640,10 +668,10 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
                 <?php } ?>
 
                 <?php if ($this->for_user_id) { ?>
-                $("#woocommerce_xendit_gateway_enable_xenplatform").prop('checked', true);
+                $("#woocommerce_<?php echo esc_html($this->id) ?>_enable_xenplatform").prop('checked', true);
                 $('.xendit-xenplatform').parents('tr').show();
                 <?php } else { ?>
-                $("#woocommerce_xendit_gateway_enable_xenplatform").prop('checked', false);
+                $("#woocommerce_<?php echo esc_html($this->id) ?>_enable_xenplatform").prop('checked', false);
                 $('.xendit-xenplatform').parents('tr').hide();
                 <?php } ?>
 
@@ -656,7 +684,7 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
                 $("#ext-id-example").text(
                     "<?php echo esc_html($this->external_id_format) ?>-4245");
 
-                $("#woocommerce_xendit_gateway_external_id_format").change(
+                $("#woocommerce_<?php echo esc_html($this->id) ?>_external_id_format").change(
                     function () {
                         $("#ext-id-example").text($(this).val() + "-4245");
                     });
@@ -672,11 +700,11 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
                     e.preventDefault();
 
                     //empty "on behalf of" if enable xenplatform is unchecked
-                    if (!$("#woocommerce_xendit_gateway_enable_xenplatform").is(":checked")) {
-                        $("#woocommerce_xendit_gateway_on_behalf_of").val('');
+                    if (!$("#woocommerce_<?php echo esc_html($this->id) ?>_enable_xenplatform").is(":checked")) {
+                        $("#woocommerce_<?php echo esc_html($this->id) ?>_on_behalf_of").val('');
                     }
 
-                    if ($("#woocommerce_xendit_gateway_external_id_format").length > 0) {
+                    if ($("#woocommerce_<?php echo esc_html($this->id) ?>_external_id_format").length > 0) {
                         var externalIdValue = $("#woocommerce_<?php echo esc_html($this->id); ?>_external_id_format").val();
                         if (externalIdValue.length === 0) {
                             return new swal({
@@ -713,7 +741,7 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
                     $("button[name='save']").trigger('click');
                 });
 
-                $("#woocommerce_xendit_gateway_enable_xenplatform").on('change',
+                $("#woocommerce_<?php echo esc_html($this->id) ?>_enable_xenplatform").on('change',
                     function () {
                         if (this.checked) {
                             $(".xendit-xenplatform").parents("tr").show();
@@ -723,7 +751,7 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
                     }
                 );
 
-                $("#woocommerce_xendit_gateway_developmentmode").on('change',
+                $("#woocommerce_<?php echo esc_html($this->id) ?>_developmentmode").on('change',
                     function () {
                         if (this.checked) {
                             $(".xendit_dev").parents("tr").show();
@@ -736,10 +764,10 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
                 );
 
                 // Overwrite default value
-                $("#woocommerce_xendit_gateway_dummy_api_key").val("<?php echo esc_html($this->generateStarChar(strlen($this->get_option('api_key')))); ?>");
-                $("#woocommerce_xendit_gateway_dummy_secret_key").val("<?php echo esc_html($this->generateStarChar(strlen($this->get_option('secret_key')))); ?>");
-                $("#woocommerce_xendit_gateway_dummy_api_key_dev").val("<?php echo esc_html($this->generateStarChar(strlen($this->get_option('api_key_dev')))); ?>");
-                $("#woocommerce_xendit_gateway_dummy_secret_key_dev").val("<?php echo esc_html($this->generateStarChar(strlen($this->get_option('secret_key_dev')))); ?>");
+                $("#woocommerce_<?php echo esc_html($this->id) ?>_dummy_api_key").val("<?php echo esc_html($this->generateStarChar(strlen($this->get_option('api_key')))); ?>");
+                $("#woocommerce_<?php echo esc_html($this->id) ?>_dummy_secret_key").val("<?php echo esc_html($this->generateStarChar(strlen($this->get_option('secret_key')))); ?>");
+                $("#woocommerce_<?php echo esc_html($this->id) ?>_dummy_api_key_dev").val("<?php echo esc_html($this->generateStarChar(strlen($this->get_option('api_key_dev')))); ?>");
+                $("#woocommerce_<?php echo esc_html($this->id) ?>_dummy_secret_key_dev").val("<?php echo esc_html($this->generateStarChar(strlen($this->get_option('secret_key_dev')))); ?>");
             });
         </script>
         <?php

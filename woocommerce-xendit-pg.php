@@ -7,7 +7,7 @@ if (!defined('ABSPATH')) {
 Plugin Name: Xendit Payment
 Plugin URI: https://wordpress.org/plugins/woo-xendit-virtual-accounts
 Description: Accept payments in Indonesia with Xendit. Seamlessly integrated into WooCommerce.
-Version: 6.0.0
+Version: 6.0.1
 Requires Plugins: woocommerce
 Text Domain: woo-xendit-virtual-accounts
 Domain Path: /languages
@@ -17,7 +17,7 @@ License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 */
 
-define('WC_XENDIT_PG_VERSION', '6.0.0');
+define('WC_XENDIT_PG_VERSION', '6.0.1');
 define('WC_XENDIT_PG_MAIN_FILE', __FILE__);
 define('WC_XENDIT_PG_PLUGIN_PATH', untrailingslashit(plugin_dir_path(__FILE__)));
 
@@ -50,6 +50,7 @@ function xendit_payment_init()
 
             public function init()
             {
+                require_once dirname(__FILE__) . '/libs/constants/constants.php';
                 require_once dirname(__FILE__) . '/libs/class-wc-xendit-api.php';
 
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-payment-fees.php';

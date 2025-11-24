@@ -7,7 +7,7 @@ if (!defined('ABSPATH')) {
 Plugin Name: Xendit Payment
 Plugin URI: https://wordpress.org/plugins/woo-xendit-virtual-accounts
 Description: Accept payments in Indonesia with Xendit. Seamlessly integrated into WooCommerce.
-Version: 6.0.1
+Version: 6.0.2
 Requires Plugins: woocommerce
 Text Domain: woo-xendit-virtual-accounts
 Domain Path: /languages
@@ -17,7 +17,7 @@ License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 */
 
-define('WC_XENDIT_PG_VERSION', '6.0.1');
+define('WC_XENDIT_PG_VERSION', '6.0.2');
 define('WC_XENDIT_PG_MAIN_FILE', __FILE__);
 define('WC_XENDIT_PG_PLUGIN_PATH', untrailingslashit(plugin_dir_path(__FILE__)));
 
@@ -550,41 +550,7 @@ function xendit_payment_init()
         $coupons = $order->get_items('coupon');
         $has_xendit_card_promotion = has_xendit_card_promotion($coupons);
 
-        // Targeting admin shop order page with only xendit card promotion coupon
-        if (is_admin() && in_array($pagenow, ['post.php', 'post-new.php']) && 'shop_order' === $typenow && $has_xendit_card_promotion === true) {
-            // Get the actual total price for each item before discounted
-            $items = $order->get_items();
-            $subtotals = array();
-            foreach ($items as $item) {
-                array_push($subtotals, wc_price($item->get_subtotal()));
-            }
-
-            ?>
-            <script>
-                var subtotals = <?php echo json_encode($subtotals); ?>;
-                var tableOrderItem = document.getElementsByClassName('woocommerce_order_items');
-                var tableOrderItemRow = tableOrderItem[0].rows;
-
-                for (var i = 1; i < tableOrderItemRow.length; i++) {
-                    // Replace discounted total price with price before discounted
-                    var lineCost = tableOrderItemRow[i].getElementsByClassName('line_cost')[0];
-                    var subTotalItemSection = lineCost.getElementsByClassName('woocommerce-Price-amount amount')[0];
-                    var subTotalItem = subTotalItemSection.getElementsByTagName('bdi')[0];
-                    subTotalItem.innerHTML = subtotals[i - 1];
-
-                    // Remove discount information
-                    var discount = lineCost.getElementsByClassName('wc-order-item-discount')[0];
-                    discount.innerHTML = '';
-
-                    // Change coupon label
-                    var totalItemSection = document.getElementsByClassName('wc-order-data-row wc-order-totals-items wc-order-items-editable')[0];
-                    var couponList = totalItemSection.getElementsByClassName('wc_coupon_list')[0];
-                    var coupons = couponList.getElementsByTagName('li');
-                    totalItemSection.innerHTML = totalItemSection.innerHTML.replaceAll(coupons[0].textContent, couponLabelName);
-                }
-            </script>
-            <?php
-        }
+        include WC_XENDIT_PG_PLUGIN_PATH . '/libs/views/checkout/custom-coupon-display.php';
     }
 
     /**
@@ -641,53 +607,7 @@ function xendit_payment_init()
         $invoice_url = $order->get_meta('Xendit_invoice_url');
         $delay = 3;
 
-        if (!empty($invoice_url)) {
-            ?>
-            <p id="xendit-invoice-countdown"></p>
-            <script>
-                var timeLeft = <?php echo esc_html($delay); ?>;
-                var elem = document.getElementById('xendit-invoice-countdown');
-
-                // Load after everything is rendered
-                window.addEventListener("load", function () {
-                    // Update the count down every 1 second
-                    var x = setInterval(function () {
-                        if (timeLeft == 0) {
-                            clearTimeout(x);
-                            var invoiceUrl = "<?php echo esc_html($invoice_url); ?>";
-                            window.location.replace(invoiceUrl);
-                            elem.innerHTML = 'Not redirected automatically? <button id="xendit-invoice-onclick">Pay Now</button>';
-
-                            var button = document.getElementById('xendit-invoice-onclick');
-
-                            button.onclick = function () {
-                                location.href = invoiceUrl;
-                            }
-                        } else {
-                            elem.innerHTML = 'Thank you for placing the order, you will be redirected in ' + timeLeft;
-                            timeLeft--;
-                        }
-                    }, 1000);
-                });
-            </script>
-
-            <style>
-                #xendit-invoice-countdown {
-                    font-size: 24px;
-                    text-align: center;
-                }
-
-                #xendit-invoice-onclick {
-                    background: #4481F1;
-                    border-radius: 10px;
-                    color: #FFFFFF;
-                    line-height: 28px;
-                    margin-left: 16px;
-                }
-            </style>
-            <?php
-        }
-
+        include WC_XENDIT_PG_PLUGIN_PATH . '/libs/views/checkout/redirect-invoice.php';
         return $str;
     }
 

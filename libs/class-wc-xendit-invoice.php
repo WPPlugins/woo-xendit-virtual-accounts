@@ -5,6 +5,8 @@ if (!defined('ABSPATH')) {
 
 class WC_Xendit_Invoice extends WC_Payment_Gateway
 {
+    use Xendit_Gateway_Trait;
+
     const DEFAULT_MAXIMUM_AMOUNT = 1000000000;
     const DEFAULT_MINIMUM_AMOUNT = 1;
     const DEFAULT_EXTERNAL_ID_VALUE = 'woocommerce-xendit';
@@ -108,6 +110,14 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
     public $DEFAULT_MINIMUM_AMOUNT = 0;
 
     /**
+     * @var boolean $use_transaction_id_for_refund_order_id
+     */
+    private $use_transaction_id_for_refund_order_id = true;
+
+    /** @var string $notification_url */
+    private $notification_url = '';
+
+    /**
      * Constructor
      */
     public function __construct()
@@ -126,8 +136,11 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
         $this->enabled = $this->get_option('enabled');
 
         $this->supports = array(
-            'products'
+            'products',
+            'refunds'
         );
+
+        $this->xenditClass = new WC_Xendit_PG_API();
 
         $this->init_form_fields();
         $this->init_settings();
@@ -143,7 +156,10 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
 
         $this->success_payment_xendit = $this->get_option('success_payment_xendit');
         $this->responce_url_sucess = $this->get_option('responce_url_calback');
-        $this->xendit_callback_url = home_url() . '/?wc-api=wc_xendit_callback&xendit_mode=xendit_invoice_callback';
+        $this->notification_url = $this->get_option('notification_url');
+        $this->xendit_callback_url = !empty($this->notification_url) 
+            ? $this->notification_url.'/?wc-api=wc_xendit_callback&xendit_mode=xendit_invoice_callback' 
+            : home_url() . '/?wc-api=wc_xendit_callback&xendit_mode=xendit_invoice_callback';
 
         $this->xendit_status = $this->developmentmode == 'yes' ? "[Development]" : "[Production]";
 
@@ -156,7 +172,6 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
         $this->publishable_key = $this->developmentmode == 'yes' ? $this->get_option('api_key_dev') : $this->get_option('api_key');
         $this->secret_key = $this->developmentmode == 'yes' ? $this->get_option('secret_key_dev') : $this->get_option('secret_key');
 
-        $this->xenditClass = new WC_Xendit_PG_API($env);
         $this->oauth_data = WC_Xendit_Oauth::getXenditOAuth();
 
         // Generate OAuth link
@@ -273,23 +288,52 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
     protected function get_xendit_connection()
     {
         try {
-            if (empty(get_transient('xendit_merchant_info'))) {
-                $response = $this->xenditClass->getMerchant();
-                if (!empty($response['error_code'])) {
-                    throw new Exception($response['message']);
-                }
+            $cached = get_transient('xendit_merchant_info');
 
-                if (!empty($response['business_id'])) {
-                    $this->merchant_info = $response;
-                    set_transient('xendit_merchant_info', $response, 3600);
-                    $this->is_connected = true;
-                }
-            } else {
-                $this->merchant_info = get_transient('xendit_merchant_info');
-                $this->is_connected = !empty($this->merchant_info['business_id']);
+            if (!empty($cached)) {
+                // 1. Transient exists — use it directly
+                $this->merchant_info = $cached;
+                $this->is_connected  = !empty($this->merchant_info['business_id']);
+                return;
+            }
+
+            // 2. Check xendit_gateway_settings for a stored business_id before hitting the API
+            $gateway_settings = get_option('woocommerce_xendit_gateway_settings', []);
+            if (!empty($gateway_settings['business_id'])) {
+                $merchant_info = ['business_id' => $gateway_settings['business_id'], 'name' => $gateway_settings['name']];
+                set_transient('xendit_merchant_info', $merchant_info, 3600);
+                $this->merchant_info = $merchant_info;
+                $this->is_connected  = true;
+                return;
+            }
+
+            // 3. Fall back to API call
+            if (empty($this->xenditClass)) {
+                return;
+            }
+
+            $response = $this->xenditClass->getMerchant();
+            if (!empty($response['error_code'])) {
+                throw new Exception($response['message']);
+            }
+
+            if (!empty($response['business_id'])) {
+                $this->merchant_info = $response;
+                set_transient('xendit_merchant_info', $response, 3600);
+
+                // Persist business_id into gateway settings to avoid future API calls
+                $gateway_settings['business_id'] = $response['business_id'];
+                $gateway_settings['name'] = $response['name'];
+                update_option('woocommerce_xendit_gateway_settings', $gateway_settings);
+
+                $this->is_connected = true;
             }
         } catch (\Exception $e) {
-            WC_Admin_Settings::add_error(esc_html($e->getMessage()));
+            WC_Xendit_PG_Logger::log('[XenditGateway] get_xendit_connection error: ' . $e->getMessage());
+
+            if (is_admin()) {
+                WC_Admin_Settings::add_error(esc_html($e->getMessage()));
+            }
         }
     }
 
@@ -327,6 +371,38 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
     public function init_form_fields()
     {
         $this->form_fields = require(WC_XENDIT_PG_PLUGIN_PATH . '/libs/settings/wc-xendit-gateway-settings.php');
+   
+        $is_new_merchant = $this->get_option('is_new_merchant_when_payment_session_introduced');
+
+        // Show the toggle only if they are current merchant integrated with WooCommerce
+        // Otherwise delete the form fields of 'enable_payment_session'
+        if ($is_new_merchant == 'yes') {
+            unset($this->form_fields['payment_session_option'], $this->form_fields['enable_payment_session']);
+        }
+    }
+
+
+    /**
+     * Render a toggle switch for WooCommerce settings fields with type 'toggle'.
+     */
+    public function generate_toggle_html($key, $data): string
+    {
+        $field_key = $this->get_field_key($key);
+        $checked   = ($this->get_option($key) === 'yes') ? 'checked' : '';
+        $title     = $data['title'] ?? '';
+        $desc      = $data['description'] ?? '';
+
+        ob_start();
+        include plugin_dir_path(__FILE__) . 'views/admin/toggle-field.php';
+        return ob_get_clean();
+    }
+
+    /**
+     * Validate toggle field — maps checkbox value to 'yes'/'no'.
+     */
+    public function validate_toggle_field($key, $value): string
+    {
+        return ($value === 'yes') ? 'yes' : 'no';
     }
 
     public function payment_fields()
@@ -396,7 +472,7 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
             }
 
             $blog_name = html_entity_decode(get_option('blogname'), ENT_QUOTES | ENT_HTML5);
-            $description = WC_Xendit_PG_Helper::generate_invoice_description($order);
+            $description = WC_Xendit_PG_Helper::generate_description($order);
 
             $payer_email = !empty($order->get_billing_email()) ? $order->get_billing_email() : 'noreply@mail.com';
             $payment_gateway = wc_get_payment_gateway_by_order($order_id);
@@ -730,6 +806,7 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
                             continue;
                         } else {
                             $this->settings[$real_key_field] = $value; // save real api keys in original field name
+                            $this->invalidate_merchant_cache();
                         }
                         $this->settings[$key] = $this->generateStarChar($real_api_key_char_count); // always set dummy fields to ****
                         continue;
@@ -899,5 +976,15 @@ class WC_Xendit_Invoice extends WC_Payment_Gateway
         }
 
         return true;
+    }
+
+    /**
+     * Bust the merchant info cache when credentials change so get_xendit_connection()
+     * re-fetches from the API with the new keys on the next request.
+     */
+    private function invalidate_merchant_cache(): void
+    {
+        WC_Xendit_Oauth::clearMerchantCache();
+        unset($this->settings['business_id'], $this->settings['name']);
     }
 }

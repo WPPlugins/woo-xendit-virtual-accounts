@@ -10,45 +10,6 @@ if (!defined('ABSPATH')) {
  */
 class WC_Xendit_Signature_Verifier
 {
-    public static function verify_signature($callback_id, $invoice_id, $status, $signature, $version = 1)
-    {
-        try {
-            if ($version !== 1) throw new Exception("Unidentified signature version from server");
-            
-            if (empty($callback_id) || empty($invoice_id) || empty($status) || empty($signature)) {
-                WC_Xendit_PG_Logger::log('Signature verification failed: Missing required fields');
-                return false;
-            }
-
-            $message = sprintf('%s.%s.%s', $callback_id, $invoice_id, $status);
-
-            $signature_binary = base64_decode($signature, true);
-            if ($signature_binary === false) {
-                WC_Xendit_PG_Logger::log('Signature verification failed: Invalid base64 signature');
-                return false;
-            }
-
-            $public_keys = self::load_public_keys();
-            if (empty($public_keys)) {
-                WC_Xendit_PG_Logger::log('Signature verification failed: No public keys available');
-                return false;
-            }
-
-            foreach ($public_keys as $index => $public_key_pem) {
-                if (self::verify_ecdsa($message, $signature_binary, $public_key_pem)) {
-                    WC_Xendit_PG_Logger::log(sprintf('Signature verification success for id %s with %s status', $invoice_id, $status));
-                    return true;
-                }
-            }
-
-            WC_Xendit_PG_Logger::log(sprintf('Signature verification failed for id %s with %s status', $invoice_id, $status));
-            return false;
-        } catch (Exception $e) {
-            WC_Xendit_PG_Logger::log('Signature verification error: ' . $e->getMessage());
-            return false;
-        }
-    }
-
     /**
      * Verify signature for IntegrationNotification callback payloads.
      *
@@ -60,6 +21,7 @@ class WC_Xendit_Signature_Verifier
      * @param IntegrationNotification  $integNotif  The full IntegrationNotificationPayload
      * @param string $signature   The base64-encoded ECDSA signature
      * @return bool True if signature is valid, false otherwise
+     * @api
      */
     public static function verify_integration_notification_signature(IntegrationNotification $integNotif, string $signature): bool
     {
@@ -112,17 +74,17 @@ class WC_Xendit_Signature_Verifier
 
     private static function load_public_keys()
     {
-        if (XENDIT_ENV === 'production' && !defined('INTEGRATION_NOTIFICATION_SIGNATURE_PUBLIC_KEYS')) {
-            WC_Xendit_PG_Logger::log('Public key constant not defined ');
+        $key_constant = 'INTEGRATION_NOTIFICATION_SIGNATURE_PUBLIC_KEYS';
+        if (XENDIT_ENV === 'staging') {
+            $key_constant = 'INTEGRATION_NOTIFICATION_SIGNATURE_PUBLIC_KEYS_STAGING';
+        }
+
+        if (!defined($key_constant)) {
+            WC_Xendit_PG_Logger::log('Public key constant not defined');
             return [];
         }
 
-        // write to log but don't return anything if it is failed
-        if (XENDIT_ENV === 'staging' && !defined('INTEGRATION_NOTIFICATION_SIGNATURE_PUBLIC_KEYS_STAGING')) {
-            WC_Xendit_PG_Logger::log('Public key constant not defined for staging');
-        }
-
-        $keys = XENDIT_ENV === 'production' ? INTEGRATION_NOTIFICATION_SIGNATURE_PUBLIC_KEYS : INTEGRATION_NOTIFICATION_SIGNATURE_PUBLIC_KEYS_STAGING;
+        $keys = constant($key_constant);
         
         if (!is_array($keys)) {
             WC_Xendit_PG_Logger::log('Public keys must be an array');

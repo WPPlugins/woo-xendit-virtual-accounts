@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
 class WC_Xendit_Oauth_Handler
 {
     /**
-     * WC_Xendit_Invoice (or compatible mock) used to update public keys.
+     * WC_Xendit_Payment_Session_Gateway (or compatible mock) used to update public keys.
      * Injected to allow unit-testing without the real singleton.
      *
      * @var object|null
@@ -36,10 +36,22 @@ class WC_Xendit_Oauth_Handler
      *
      * @param  array $raw_data  Decoded JSON body from the request.
      * @return array{status_code: int, status_text: string, body: array}
+     * @api
      */
     public function handle(array $raw_data): array
     {
         try {
+            // Log callback entry — field presence only, never log token values.
+            WC_Xendit_PG_Logger::log(
+                '[XenditOAuth] callback received'
+                . ' | has_oauth_data=' . (empty($raw_data['oauth_data']) ? 'false' : 'true')
+                . ' | has_public_key_dev=' . (empty($raw_data['public_key_dev']) ? 'false' : 'true')
+                . ' | has_public_key_prod=' . (empty($raw_data['public_key_prod']) ? 'false' : 'true')
+                . ' | has_validate_key=' . (isset($raw_data['oauth_data']['validate_key']) && !empty($raw_data['oauth_data']['validate_key']) ? 'true' : 'false')
+                . ' | business_id=' . ($raw_data['oauth_data']['business_id'] ?? 'missing')
+                . ' | has_error_code=' . (isset($raw_data['error_code']) ? 'true' : 'false')
+            );
+
             if (empty($raw_data['oauth_data']) || empty($raw_data['public_key_dev']) || empty($raw_data['public_key_prod'])) {
                 throw new Exception("INVALID_OAUTH_RESPONSE", 1);
             }
@@ -56,6 +68,15 @@ class WC_Xendit_Oauth_Handler
                 || empty($response['oauth_data']['validate_key'])
                 || $response['oauth_data']['validate_key'] !== WC_Xendit_Oauth::getValidationKey()
             ) {
+                // Log masked keys to help diagnose mismatches without exposing full values.
+                $received  = isset($response['oauth_data']['validate_key']) ? substr($response['oauth_data']['validate_key'], 0, 4) . '****' : 'missing';
+                $stored    = WC_Xendit_Oauth::getValidationKey();
+                $stored    = !empty($stored) ? substr($stored, 0, 4) . '****' : 'missing';
+                WC_Xendit_PG_Logger::log(
+                    '[XenditOAuth] VALIDATE_KEY_MISMATCH'
+                    . ' | received_prefix=' . $received
+                    . ' | stored_prefix=' . $stored
+                );
                 throw new Exception("VALIDATE_KEY_MISMATCH", 1);
             }
 
@@ -63,6 +84,10 @@ class WC_Xendit_Oauth_Handler
 
             // error_code is not mapped by the sanitizer, so inspect raw input.
             if (isset($raw_data['error_code'])) {
+                WC_Xendit_PG_Logger::log(
+                    '[XenditOAuth] error_code received from TPI, OAuth not saved'
+                    . ' | error_code=' . $raw_data['error_code']
+                );
                 set_transient('xendit_oauth_error', $raw_data['error_code'], 10);
             } else {
                 $is_connected = true;
@@ -72,6 +97,12 @@ class WC_Xendit_Oauth_Handler
                 $this->get_invoice()->update_public_keys(
                     $response['public_key_prod'],
                     $response['public_key_dev']
+                );
+
+                WC_Xendit_PG_Logger::log(
+                    '[XenditOAuth] OAuth saved successfully'
+                    . ' | business_id=' . ($response['oauth_data']['business_id'] ?? 'unknown')
+                    . ' | platform=' . ($response['oauth_data']['platform'] ?? 'unknown')
                 );
             }
 
@@ -93,6 +124,15 @@ class WC_Xendit_Oauth_Handler
                     ];
 
                 case 'INVALID_OAUTH_RESPONSE':
+                    WC_Xendit_PG_Logger::log(
+                        '[XenditOAuth] INVALID_OAUTH_RESPONSE'
+                        . ' | missing_fields='
+                        . implode(',', array_filter([
+                            empty($raw_data['oauth_data'])    ? 'oauth_data'    : null,
+                            empty($raw_data['public_key_dev']) ? 'public_key_dev' : null,
+                            empty($raw_data['public_key_prod']) ? 'public_key_prod' : null,
+                        ]))
+                    );
                     return [
                         'status_code' => 400,
                         'status_text' => 'Validation Error',
@@ -103,6 +143,7 @@ class WC_Xendit_Oauth_Handler
                     ];
 
                 default:
+                    WC_Xendit_PG_Logger::log('[XenditOAuth] unexpected error: ' . $e->getMessage());
                     return [
                         'status_code' => 500,
                         'status_text' => 'Server Error',
@@ -115,6 +156,7 @@ class WC_Xendit_Oauth_Handler
         }
     }
 
+    /** @api */
     public function disconnect(): void
     {
         WC_Xendit_Oauth::removeXenditOAuth();
@@ -138,7 +180,7 @@ class WC_Xendit_Oauth_Handler
     private function get_invoice()
     {
         if ($this->invoice === null) {
-            $this->invoice = WC_Xendit_Invoice::instance();
+            $this->invoice = WC_Xendit_Payment_Session_Gateway::instance();
         }
 
         return $this->invoice;

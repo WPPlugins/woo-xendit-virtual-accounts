@@ -60,11 +60,11 @@ $xendit_gateway_settings = array(
         ),
     ),
 
-    'external_id_format' => array(
-        'title' => esc_html__('External ID Format', 'woo-xendit-virtual-accounts'),
+    'reference_id_format' => array(
+        'title' => esc_html__('Reference ID Format', 'woo-xendit-virtual-accounts'),
         'class' => 'xendit-ext-id',
         'type' => 'text',
-        'description' => wp_kses(__('External ID of the payment that will be created on Xendit, for example <b><span id="ext-id-example"></span></b>.<br/> Must be between 6 to 54 characters', 'woo-xendit-virtual-accounts'), ['b' => [], 'br' => [], 'span' => ['id' => true]]),
+        'description' => wp_kses(__('Reference ID of the payment that will be created on Xendit, for example <b><span id="ext-id-example"></span></b>.<br/> Must be between 6 to 54 characters', 'woo-xendit-virtual-accounts'), ['b' => [], 'br' => [], 'span' => ['id' => true]]),
         'default' => 'woocommerce-xendit',
     ),
 

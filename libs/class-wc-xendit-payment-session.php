@@ -5,8 +5,6 @@ if (!defined('ABSPATH')) {
 
 class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
 {
-    use Xendit_Gateway_Trait;
-
     const DEFAULT_CHECKOUT_FLOW = 'CHECKOUT_PAGE';
     const DEFAULT_EXTERNAL_ID_VALUE = 'woocommerce-xendit';
 
@@ -39,9 +37,6 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
 
     /** @var string $reference_id_format */
     public $reference_id_format;
-
-    /** @var string $external_id_format */
-    public $external_id_format; //TODO: Mark for removal after WC_Xendit_Invoice is deleted
 
     /** @var string $redirect_after */
     public $redirect_after;
@@ -88,12 +83,8 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
     private $notification_url = '';
 
     /**
-     * @var boolean $use_transaction_id_for_refund_order_id
-     */
-    private $use_transaction_id_for_refund_order_id = false;
-
-    /**
      * Constructor
+     * @api
      */
     public function __construct()
     {
@@ -128,8 +119,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
 
         $this->xendit_status = $this->developmentmode == 'yes' ? "[Development]" : "[Production]";
 
-        $this->reference_id_format = $this->get_option('external_id_format'); // make the same as extenal_id first
-        $this->external_id_format = !empty($this->get_option('external_id_format')) ? $this->get_option('external_id_format') : 'woocommerce-xendit'; //TODO: Mark for removal after WC_Xendit_Invoice is deleted
+        $this->reference_id_format = $this->get_reference_id_format();
         $this->redirect_after = !empty($this->get_option('redirect_after')) ? $this->get_option('redirect_after') : self::DEFAULT_CHECKOUT_FLOW;
         $this->for_user_id = $this->get_option('on_behalf_of');
         $this->enable_xenplatform = $this->for_user_id ? 'yes' : $this->get_option('enable_xenplatform');
@@ -176,6 +166,15 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
         $validation_key = WC_Xendit_Oauth::getValidationKey();
 
         $redirect_uri =  sprintf("%1s%2s", $tpi_gateway_url, XENDIT_OAUTH_REDIRECTION_URL_PATH);
+
+        WC_Xendit_PG_Logger::log(
+            '[XenditOAuth] OAuth link built'
+            . ' | env=' . XENDIT_ENV
+            . ' | store_url=' . home_url()
+            . ' | plugin_version=' . WC_XENDIT_PG_VERSION
+            . ' | validate_key_prefix=' . (!empty($validation_key) ? substr($validation_key, 0, 4) . '****' : 'missing')
+            . ' | redirect_uri=' . $redirect_uri
+        );
 
         return esc_url_raw(
             sprintf(
@@ -261,6 +260,12 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
                 update_option('woocommerce_xendit_gateway_settings', $gateway_settings);
 
                 $this->is_connected = true;
+
+                WC_Xendit_PG_Logger::log(
+                    '[XenditGateway] get_xendit_connection success'
+                    . ' | business_id=' . $response['business_id']
+                    . ' | is_connected=true'
+                );
             }
         } catch (\Exception $e) {
             WC_Xendit_PG_Logger::log('[XenditGateway] get_xendit_connection error: ' . $e->getMessage());
@@ -290,6 +295,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
     /**
      * @return void
      * @throws Exception
+     * @api
      */
     public function admin_options()
     {
@@ -301,17 +307,20 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
 
     /**
      * @return void
+     * @api
      */
     public function init_form_fields()
     {
         $this->form_fields = require(WC_XENDIT_PG_PLUGIN_PATH . '/libs/settings/wc-xendit-gateway-settings.php');
     }
 
+    /** @api */
     public function payment_fields()
     {
         include plugin_dir_path(__FILE__) . 'views/admin/payment-fields.php';
     }
 
+    /** @api */
     public function receipt_page($order_id)
     {
         include plugin_dir_path(__FILE__) . 'views/admin/receipt-page.php';
@@ -322,6 +331,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
      *
      * @param int $order_id
      * @return array
+     * @api
      */
     public function process_payment($order_id)
     {
@@ -338,7 +348,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
                 'amount'                     => strval($order->get_total()),
                 'currency'                   => $order->get_currency(),
                 'country'                    => WC()->countries->get_base_country(),
-                'description'                => WC_Xendit_PG_Helper::generate_description($order),
+                'description'                => $this->generate_description($order),
                 'success_return_url'         => $this->format_return_url($this->get_return_url($order)),
                 'cancel_return_url'          => $this->format_return_url(wc_get_checkout_url()),
                 'store_url'                  => $store_url,
@@ -405,6 +415,108 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
         }
     }
 
+    /**
+     * Process a refund via the shared WC_Xendit_Refund helper.
+     *
+     * @param int    $order_id
+     * @param float  $amount
+     * @param string $reason
+     * @return true|WP_Error
+     */
+    public function process_refund($order_id, $amount = null, $reason = '')
+    {
+        try {
+            if (is_null($amount) || floatval($amount) <= 0) {
+                return new WP_Error('invalid_amount', __('Refund amount must be greater than zero.', 'woo-xendit-virtual-accounts'));
+            }
+
+            $order = wc_get_order($order_id);
+            if (!$order) {
+                return new WP_Error('order_not_found', __('Order not found.', 'woo-xendit-virtual-accounts'));
+            }
+
+            $currency = $order->get_currency();
+            $store_url = !empty($this->notification_url) ? $this->notification_url : home_url();
+            $refund_idempotency_id = wp_generate_uuid4();
+
+            $body = array(
+                'woocommerce_order_id'  => $order->get_id(),
+                'amount'                => strval($amount),
+                'currency'              => $currency,
+                'reason'                => $reason,
+                'store_url'             => $store_url,
+                'refund_idempotency_id' => $refund_idempotency_id,
+                'reference_id'          => $this->generate_reference_id($order, $this->reference_id_format)
+            );
+
+            // Persist idempotency ID to order meta BEFORE calling TPI.
+            // The webhook can arrive while TPI is still polling, so the meta
+            // must already be in the database when the notification handler runs.
+            $existing_xendit_refund_idempotency_ids = $order->get_meta('xendit_refund_idempotency_ids');
+            $xendit_refund_idempotency_ids = !empty($existing_xendit_refund_idempotency_ids)
+                ? sprintf('%s, %s', $existing_xendit_refund_idempotency_ids, $refund_idempotency_id)
+                : $refund_idempotency_id;
+            $order->update_meta_data('xendit_refund_idempotency_ids', $xendit_refund_idempotency_ids);
+            $order->save();
+
+            $response = $this->xenditClass->createWooCommerceRefund($body);
+
+            if (!empty($response['error_code'])) {
+                $error_code = isset($response['error_code']) ? $response['error_code'] : 'unknown_error_occurred';
+                $message = isset($response['message']) ? $response['message'] : 'Unknown error occurred.';
+                WC_Xendit_PG_Logger::log('[Refund] TPI error: error_code='.$error_code.', message='.$message);
+
+                return new WP_Error($error_code, $message);
+            }
+
+            $status = isset($response['status']) ? $response['status'] : '';
+            $refund_id = isset($response['refund_id']) ? $response['refund_id'] : '';
+
+            if (empty($status) || empty($refund_id)) {
+                WC_Xendit_PG_Logger::log('[Refund] TPI response missing required fields: status=' . ($status ?? '') . ', refund_id=' . ($refund_id ?? ''));
+                return new WP_Error('invalid_refund_response', __('Refund response is missing from response.', 'woo-xendit-virtual-accounts'));
+            }
+
+            // Store refund_id in order meta
+            $existing_xendit_refund_ids = $order->get_meta('xendit_refund_ids');
+            $xendit_refund_ids = !empty($existing_xendit_refund_ids)
+                ? sprintf('%s, %s', $existing_xendit_refund_ids, $refund_id)
+                : $refund_id;
+            $order->update_meta_data('xendit_refund_ids', $xendit_refund_ids);
+
+            if ($status === 'PENDING') {
+                $pending_message = __('Refund is still processing. Please check from Xendit dashboard for the final status.', 'woo-xendit-virtual-accounts');
+                $order->add_order_note($pending_message);
+                $order->save();
+
+                WC_Xendit_PG_Logger::log('[Refund] ' . $pending_message);
+                return new WP_Error('refund_pending_progress', $pending_message);
+            }
+
+            if ($status === 'FAILED') {
+                $order->save();
+
+                $message = sprintf(
+                    /* translators: %1$s: Refund Status, %2%s: Refund Id. */
+                    __('Refund status is %1$1s for id of %2$2s. Please try again in a while.', 'woo-xendit-virtual-accounts'),
+                    $status,
+                    $refund_id
+                );
+                WC_Xendit_PG_Logger::log($message);
+                return new WP_Error('refund_failed_status', $message);
+            }
+
+            // SUCCEEDED
+            $order->save();
+
+            return true;
+        } catch (Exception $e) {
+            WC_Xendit_PG_Logger::log('[Refund] Error: '.$e->getMessage());
+            return new WP_Error('refund_error', $e->getMessage());
+        }
+    }
+
+    /** @api */
     public function check_gateway_status($gateways)
     {
         global $woocommerce;
@@ -435,6 +547,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
 
     /**
      * Return filter of PG icon image in checkout page. Called by this class automatically.
+     * @api
      */
     public function get_icon()
     {
@@ -446,6 +559,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
 
     /**
      * @return string
+     * @api
      */
     public function get_xendit_admin_description(): string
     {
@@ -486,6 +600,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
     /**
      * @return bool
      * @throws Exception
+     * @api
      */
     public function process_admin_options(): bool
     {
@@ -530,7 +645,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
 
         // default value
         if ($this->id === 'xendit_gateway') {
-            $this->settings['external_id_format'] = empty($this->settings['external_id_format']) ? self::DEFAULT_EXTERNAL_ID_VALUE : $this->settings['external_id_format'];
+            $this->settings['reference_id_format'] = empty($this->settings['reference_id_format']) ? self::DEFAULT_EXTERNAL_ID_VALUE : $this->settings['reference_id_format'];
         }
 
         // Update settings
@@ -555,6 +670,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
         return true;
     }
 
+    /** @api */
     public function get_localized_error_message($error_code, $message)
     {
         switch ($error_code) {
@@ -567,6 +683,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
 
     /**
      * @return string
+     * @api
      */
     public function get_xendit_option(string $key)
     {
@@ -749,8 +866,6 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
 
     /**
      * Generate reference id
-     * copied from libs/class-wc-xendit-helper.php from generate_extenal_id
-     *
      * @param WC_Order $order
      * @param $reference_id_format
      * @return string
@@ -758,7 +873,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
     private function generate_reference_id(WC_Order $order, $reference_id_format): string
     {
         $identifier = $order->get_id();
-        if (WC_Xendit_PG_Helper::is_advanced_order_number_active()) {
+        if ($this->is_advanced_order_number_active()) {
             if (method_exists($order, 'get_order_number')) {
                 $identifier = $order->get_order_number();
             }
@@ -774,5 +889,61 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
     {
         WC_Xendit_Oauth::clearMerchantCache();
         unset($this->settings['business_id'], $this->settings['name']);
+    }
+
+    /**
+     * Generate payment session description
+     *
+     * @param WC_Order $order
+     * @return string
+     */
+    private function generate_description(WC_Order $order): string
+    {
+        $blog_name = html_entity_decode(get_option('blogname'), ENT_QUOTES | ENT_HTML5);
+        $identifier = $order->get_id();
+
+        if ($this->is_advanced_order_number_active()) {
+            if (method_exists($order, 'get_order_number')) {
+                $identifier = $order->get_order_number();
+            }
+        }
+
+        return sprintf("Payment for WooCommerce Order #%s at %s", $identifier, $blog_name);
+    }
+
+    /**
+     * Check if Advanced Order Number plugin is active and class exists
+     *
+     * @return bool
+     */
+    private function is_advanced_order_number_active(): bool
+    {
+        if (!class_exists('Wt_Advanced_Order_Number')) {
+            return false;
+        }
+
+        // Check if plugin is actually active in WordPress
+        if (!in_array('wt-woocommerce-sequential-order-numbers/wt-advanced-order-number.php', apply_filters('active_plugins', get_option('active_plugins')))) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Get format of reference id, it chooses to legacy extenal_id format then fallback to DEFAULT_EXTERNAL_ID_VALUE
+     *
+     * @return string
+     */
+    private function get_reference_id_format() {
+        $reference_id_format = $this->get_option('reference_id_format');
+
+        if (!empty($reference_id_format)) {
+            return $reference_id_format;
+        }
+
+        // Read the old setting once so existing stores retain their configured prefix.
+        $external_id_format = $this->get_option('external_id_format');
+        return !empty($external_id_format) ? $external_id_format : self::DEFAULT_EXTERNAL_ID_VALUE;
     }
 }

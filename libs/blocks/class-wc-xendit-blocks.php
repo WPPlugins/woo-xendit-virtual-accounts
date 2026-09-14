@@ -7,6 +7,7 @@ final class WC_Xendit_Blocks extends AbstractPaymentMethodType
 
     /**
      * Initializes the payment method type.
+     * @api
      */
     public function initialize()
     {
@@ -16,6 +17,7 @@ final class WC_Xendit_Blocks extends AbstractPaymentMethodType
      * Returns an array of scripts/handles to be registered for this payment method.
      *
      * @return array
+     * @api
      */
     public function get_payment_method_script_handles(): array
     {
@@ -66,7 +68,7 @@ final class WC_Xendit_Blocks extends AbstractPaymentMethodType
      */
     public function generate_description($gateway): string
     {
-        if (WC_Xendit_Invoice::instance()->developmentmode === 'yes') {
+        if (WC_Xendit_Payment_Session_Gateway::instance()->developmentmode === 'yes') {
             return $gateway->description."|".wp_kses(__('<strong>TEST MODE</strong> - Real payment will not be detected', 'woo-xendit-virtual-accounts'), ['strong' => []]);
         }
 
@@ -104,7 +106,7 @@ final class WC_Xendit_Blocks extends AbstractPaymentMethodType
 
         return [
             'availableGateways' => $availablePaymentMethods,
-            'isLive'            => WC_Xendit_Invoice::instance()->developmentmode === 'no',
+            'isLive'            => WC_Xendit_Payment_Session_Gateway::instance()->developmentmode === 'no',
         ];
     }
 }

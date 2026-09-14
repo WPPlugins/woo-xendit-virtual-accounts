@@ -217,9 +217,9 @@ if ($this->is_connected) : ?>
         $("<span class='xendit-form-suffix'>-order_id</span>").insertAfter(".xendit-ext-id");
 
         $("#ext-id-example").text(
-            "<?php echo esc_html($this->external_id_format) ?>-4245");
+            "<?php echo esc_html($this->reference_id_format) ?>-4245");
 
-        $("#woocommerce_<?php echo esc_html($this->id) ?>_external_id_format").change(
+        $("#woocommerce_<?php echo esc_html($this->id) ?>_reference_id_format").change(
             function () {
                 $("#ext-id-example").text($(this).val() + "-4245");
             });
@@ -239,9 +239,9 @@ if ($this->is_connected) : ?>
                 $("#woocommerce_<?php echo esc_html($this->id) ?>_on_behalf_of").val('');
             }
 
-            if ($("#woocommerce_<?php echo esc_html($this->id) ?>_external_id_format").length > 0) {
-                var externalIdValue = $("#woocommerce_<?php echo esc_html($this->id); ?>_external_id_format").val();
-                if (externalIdValue.length === 0) {
+            if ($("#woocommerce_<?php echo esc_html($this->id) ?>_reference_id_format").length > 0) {
+                var referenceIdValue = $("#woocommerce_<?php echo esc_html($this->id); ?>_reference_id_format").val();
+                if (referenceIdValue.length === 0) {
                     return new swal({
                         type: 'error',
                         title: 'Invalid External ID Format',
@@ -251,7 +251,7 @@ if ($this->is_connected) : ?>
                     });
                 }
 
-                if (/[^a-z0-9-]/gmi.test(externalIdValue)) {
+                if (/[^a-z0-9-]/gmi.test(referenceIdValue)) {
                     return new swal({
                         type: 'error',
                         title: 'Unsupported Character',
@@ -261,7 +261,7 @@ if ($this->is_connected) : ?>
                     });
                 }
 
-                if (externalIdValue.length <= 5 || externalIdValue.length > 54) {
+                if (referenceIdValue.length <= 5 || referenceIdValue.length > 54) {
                     return new swal({
                         type: 'error',
                         title: 'External ID length is outside range',

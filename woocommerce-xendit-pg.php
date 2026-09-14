@@ -6,8 +6,8 @@ if (!defined('ABSPATH')) {
 /*
 Plugin Name: Xendit Payment
 Plugin URI: https://wordpress.org/plugins/woo-xendit-virtual-accounts
-Description: Accept payments in Indonesia with Xendit. Seamlessly integrated into WooCommerce.
-Version: 7.2.1
+Description: Accept payments with Xendit. Seamlessly integrated into WooCommerce.
+Version: 8.0.0
 Requires Plugins: woocommerce
 Text Domain: woo-xendit-virtual-accounts
 Domain Path: /languages
@@ -17,7 +17,7 @@ License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 */
 
-define('WC_XENDIT_PG_VERSION', '7.2.1');
+define('WC_XENDIT_PG_VERSION', '8.0.0');
 define('WC_XENDIT_PG_MAIN_FILE', __FILE__);
 define('WC_XENDIT_PG_PLUGIN_PATH', untrailingslashit(plugin_dir_path(__FILE__)));
 
@@ -57,20 +57,13 @@ function xendit_payment_init()
                 require_once dirname(__FILE__) . '/libs/class/class-wc-xendit-payment-session-notification-handler.php';
                 require_once dirname(__FILE__) . '/libs/class/class-wc-xendit-oauth-handler.php';
 
-                require_once dirname(__FILE__) . '/libs/helpers/class-wc-payment-fees.php';
-                require_once dirname(__FILE__) . '/libs/helpers/class-wc-expired.php';
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-oauth-data.php';
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-xendit-logger.php';
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-xendit-site-data.php';
-                require_once dirname(__FILE__) . '/libs/helpers/class-wc-phone-number-format.php';
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-sanitized-webhook.php';
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-xendit-signature-verifier.php';
-                require_once dirname(__FILE__) . '/libs/traits/trait-xendit-gateway.php';
                 require_once dirname(__FILE__) . '/libs/class-wc-xendit-helper.php';
-                require_once dirname(__FILE__) . '/libs/class-wc-xendit-invoice.php';
                 require_once dirname(__FILE__) . '/libs/class-wc-xendit-payment-session.php';
-                require_once dirname(__FILE__) . '/libs/class-wc-xendit-cc.php';
-                require_once dirname(__FILE__) . '/libs/class-wc-xendit-cc-addons.php';
 
                 require_once dirname(__FILE__) . '/libs/cronjob/wc-cron-xendit-site-data.php';
                 require_once dirname(__FILE__) . '/libs/blocks/class-wc-xendit-blocks.php';
@@ -109,22 +102,6 @@ function xendit_payment_init()
             }
 
             /**
-             * Show the payment settings in admin
-             *
-             * @param array $methods
-             * @return array
-             */
-            public function xendit_payment_gateway_settings(array $methods = [])
-            {
-                return array_merge(
-                    $methods ?? [],
-                    array(
-                        $this->should_load_addons() ? 'WC_Xendit_CC_Addons' : 'WC_Xendit_CC'
-                    )
-                );
-            }
-
-            /**
              * Add xendit payment methods
              *
              * @param array $methods
@@ -133,40 +110,7 @@ function xendit_payment_init()
             public function add_xendit_payment_gateway($methods)
             {
                 $methods[] = 'WC_Xendit_Payment_Session_Gateway';
-
-                // For admin
-                if (is_admin()) {
-                    return $this->xendit_payment_gateway_settings($methods);
-                }
-
-                $cc_methods = 'WC_Xendit_CC';
-                if ($this->should_load_addons()) {
-                    $cc_methods = 'WC_Xendit_CC_Addons';
-                }
-
-                $methods[] = $cc_methods;
-
                 return $methods;
-            }
-
-            /**
-             * Determines if the addons should be loaded.
-             *
-             * This method checks if the necessary classes and functions for the addons are available in the system.
-             *
-             * @return bool Returns true if the addons should be loaded, false otherwise.
-             */
-            public function should_load_addons()
-            {
-                if (class_exists('WC_Subscriptions_Order') && function_exists('wcs_create_renewal_order')) {
-                    return true;
-                }
-
-                if (class_exists('WC_Pre_Orders_Order')) {
-                    return true;
-                }
-
-                return false;
             }
 
             /**
@@ -358,102 +302,6 @@ function xendit_payment_init()
         exit;
     }
 
-    add_action('woocommerce_api_wc_xendit_callback', 'check_xendit_response');
-    function check_xendit_response()
-    {
-        global $wpdb, $woocommerce;
-
-        if (isset($_REQUEST['xendit_mode'])) {
-            try {
-                if ($_REQUEST['xendit_mode'] == 'xendit_invoice_callback') {
-                    $xendit = WC_Xendit_Invoice::instance();
-                } elseif ($_REQUEST['xendit_mode'] == 'xendit_cc_callback') {
-                    $xendit = WC_Xendit_CC::instance();
-                }
-
-                $xendit_status = $xendit->developmentmode == 'yes' ? "[Development]" : "[Production]";
-
-                $script_base = str_replace(array("https://", "http://"), "", home_url());
-                $script_base = str_replace($_SERVER['SERVER_NAME'], "", $script_base);
-                $script_base = rtrim($script_base, '/');
-
-                $data = file_get_contents("php://input");
-                $response = json_decode($data);
-
-                $response = WC_Xendit_Sanitized_Webhook::map_and_sanitize_invoice_webhook($response);
-
-                if (!WC_Xendit_Signature_Verifier::verify_signature(
-                    $response->callback_id,
-                    $response->invoice_id,
-                    $response->status,
-                    $response->signature
-                )) {
-                    header('HTTP/1.1 401');
-                    echo 'Invalid signature';
-                    exit;
-                }
-
-
-                $identifier = $response->external_id;
-
-                $order = false;
-                if (($_SERVER["REQUEST_METHOD"] === "POST")) {
-                    if ($identifier) {
-                        $exploded_ext_id = explode("-", $identifier);
-                        $order_id = end($exploded_ext_id);
-
-                        if (WC_Xendit_PG_Helper::is_advanced_order_number_active()) {
-                            // 1. Try direct meta query
-                            $orders = wc_get_orders(array(
-                                'meta_key' => '_order_number',
-                                'meta_value' => $order_id,
-                                'limit' => 1
-                            ));
-
-                            if (!empty($orders)) {
-                                $order = $orders[0];
-                                $order_id = $order->get_id();
-                            }
-
-                            if (!$order || !$order instanceof WC_Order) {
-                                header('HTTP/1.1 404 Order Not Found');
-                                echo 'Order not found';
-                                exit;
-                            }
-                        }
-
-                        $order = new WC_Order($order_id);
-                        if (!$order->is_paid()) {
-                            $xendit->validate_payment($response);
-                        } else {
-                            WC_Xendit_PG_Logger::log("{$xendit_status} [" . $identifier . "] Order ID $order_id is already updated.");
-                            echo 'Order status is already updated';
-                            exit;
-                        }
-                    }
-                } else {
-                    WC_Xendit_PG_Logger::log("{$xendit_status} [" . $identifier . "] Callback Request: Invalid callback!");
-                    header('HTTP/1.1 501 Invalid Callback');
-                    echo 'Invalid Callback';
-                    exit;
-                }
-            } catch (Exception $e) {
-                WC_Xendit_PG_Logger::log("{$xendit_status} [" . $identifier . "] Error in processing callback. " . $e->getMessage());
-                header('HTTP/1.1 401');
-                echo esc_html('Error in processing callback. ' . $e->getMessage());
-                exit;
-            }
-        }
-    }
-
-    #TODO: Remove this action as it no longer relevant, the checkbox of hold stock is already removed
-    add_action('woocommerce_cancel_unpaid_orders', 'custome_cancel_unpaid_orders');
-    function custome_cancel_unpaid_orders()
-    {
-        $xendit_invoice = WC_Xendit_Invoice::instance();
-        $xendit_invoice->custome_cancel_unpaid_orders();
-    }
-
     add_action('woocommerce_api_wc_xendit_oauth', 'xendit_oauth');
     function xendit_oauth()
     {
@@ -473,18 +321,6 @@ function xendit_payment_init()
 
         header("HTTP/1.1 {$result['status_code']} {$result['status_text']}");
         die(json_encode($result['body'], JSON_PRETTY_PRINT));
-    }
-
-    #TODO: Mark for removal as it no longer relevant, re-visit when invoice class is removed
-    /**
-     * Keep the old callback during transitioning period
-     */
-    $callback_modes = array(
-        'xendit_invoice_callback',
-        'xendit_cc_callback'
-    );
-    if (!isset($_REQUEST['wc-api']) && isset($_REQUEST['xendit_mode']) && in_array($_REQUEST['xendit_mode'], $callback_modes)) {
-        add_action('init', 'check_xendit_response');
     }
 
     // register jquery and style on initialization
@@ -512,86 +348,6 @@ function xendit_payment_init()
         wp_enqueue_script('sweetalert');
     }
 
-    #TODO: Mark for removal as it no longer relevant, re-visit when invoice & CC class is removed
-    add_filter('woocommerce_available_payment_gateways', 'xendit_show_hide_cc_old_method');
-    function xendit_show_hide_cc_old_method($gateways)
-    {
-        include_once(ABSPATH . 'wp-admin/includes/plugin.php');
-
-        //latest PG version contain merged codes
-        if (defined('WC_XENDIT_VERSION') && version_compare(WC_XENDIT_VERSION, '1.5.1', '>=') && is_plugin_active(plugin_basename(WC_XENDIT_MAIN_FILE))) {
-            //check if both CC payment methods are enabled
-            if (isset($gateways['xendit']) && isset($gateways['xendit_cc'])) {
-                unset($gateways['xendit']);
-            }
-        }
-
-        return $gateways;
-    }
-
-    /**
-     * Migrate subscriptions with old payment method "xendit" to the new "xendit_cc" if:
-     * - Subscription status is still active
-     * - API key is not empty
-     *
-     * @return void
-     */
-    add_action('init', 'migrate_xendit_subscription');
-    function migrate_xendit_subscription()
-    {
-        if (!is_admin()) {
-            return;
-        }
-
-        if (!function_exists('get_option')) {
-            return;
-        }
-
-        $should_not_migrate = get_transient('xendit_should_not_migrate_subscription');
-
-        if ($should_not_migrate) {
-            return;
-        }
-
-        $main_settings = get_option('woocommerce_xendit_gateway_settings');
-        $development_mode = $main_settings['developmentmode'] ?? '';
-        $secret_key = $development_mode == 'yes' && isset($main_settings['secret_key_dev'])
-            ? $main_settings['secret_key_dev'] : (
-                $main_settings['secret_key'] ?? ""
-            );
-
-        if (!$secret_key) {
-            return;
-        }
-
-        $query_args = array(
-            'post_type' => 'shop_subscription',
-            'posts_per_page' => 100,
-            'paged' => 1,
-            'offset' => 0,
-            'order' => 'DESC',
-            'fields' => 'ids',
-            'post_status' => 'wc-active',
-            'meta_query' => array(
-                array(
-                    'key' => '_payment_method',
-                    'value' => 'xendit',
-                    'compare' => '=',
-                )
-            )
-        );
-
-        $subscription_post_ids = get_posts($query_args);
-
-        if (empty($subscription_post_ids)) {
-            set_transient('xendit_should_not_migrate_subscription', true, 86400); //expire in 24 hours
-        }
-
-        foreach ($subscription_post_ids as $post_id) {
-            update_post_meta($post_id, '_payment_method', 'xendit_cc');
-        }
-    }
-
     add_action('woocommerce_review_order_before_submit', 'xendit_add_disclaimer_text', 9);
     function xendit_add_disclaimer_text()
     {
@@ -606,56 +362,6 @@ function xendit_payment_init()
     function filter_cart_needs_payment_callback($needs_payment, $cart)
     {
         return $cart->total > 0 ? $needs_payment : false;
-    }
-
-    add_action('woocommerce_admin_order_totals_after_total', 'xendit_custom_coupon_display');
-    function xendit_custom_coupon_display($order_id)
-    {
-        global $pagenow, $typenow;
-
-        $order = wc_get_order($order_id);
-        $coupons = $order->get_items('coupon');
-        $has_xendit_card_promotion = has_xendit_card_promotion($coupons);
-
-        include WC_XENDIT_PG_PLUGIN_PATH . '/libs/views/checkout/custom-coupon-display.php';
-    }
-
-    /**
-     * @param $coupons
-     * @return bool
-     */
-    function has_xendit_card_promotion($coupons)
-    {
-        // check wether only has card promotion as coupon
-        if ($coupons) {
-            $xendit_card_tag = 0;
-            $coupon_tag = 0;
-            foreach ($coupons as $coupon) {
-                if (strpos($coupon->get_code(), "xendit_card_promotion_") !== false) {
-                    $xendit_card_tag = $xendit_card_tag + 1;
-                } else {
-                    $coupon_tag = $coupon_tag + 1;
-                }
-            }
-
-            if ($xendit_card_tag > 0 && $coupon_tag === 0) {
-                ?>
-                <script>
-                    var couponLabelName = '<?php echo 'Card Promotion';?>';
-                </script>
-                <?php
-                return true;
-            } elseif ($xendit_card_tag > 0 && $coupon_tag > 0) {
-                ?>
-                <script>
-                    var couponLabelName = '<?php echo 'Coupon and Card Promotion';?>';
-                </script>
-                <?php
-                return true;
-            }
-        }
-
-        return false;
     }
 
     add_filter('woocommerce_thankyou_order_received_text', 'xendit_woo_redirect_payment_url', 10, 2);
@@ -673,11 +379,6 @@ function xendit_payment_init()
         $order = wc_get_order($order_id);
         $payment_link_url = '';
 
-        $invoice_url = $order->get_meta('Xendit_invoice_url');
-        if (!empty($invoice_url)) {
-            $payment_link_url = $invoice_url;
-        }
-
         $payment_session_url = $order->get_meta('payment_session_payment_link_url');
         if (!empty($payment_session_url)) {
             $payment_link_url = $payment_session_url;
@@ -692,7 +393,7 @@ function xendit_payment_init()
     add_action('admin_notices', 'show_admin_notice_warning_on_test_mode');
     function show_admin_notice_warning_on_test_mode()
     {
-        $xendit_invoice = WC_Xendit_Invoice::instance();
+        $xendit_invoice = WC_Xendit_Payment_Session_Gateway::instance();
         if ($xendit_invoice->developmentmode == 'yes' && $xendit_invoice->id == 'xendit_gateway') {
             print(wp_kses(
                 '

@@ -23,20 +23,17 @@ class WC_Xendit_PG_API
     /** @var mixed|string $for_user_id */
     protected $for_user_id;
 
-    /** @var int $expired_duration */
-    protected $expired_duration;
-
-    /** @var mixed|string $expired_unit */
-    protected $expired_unit;
-
-    /** @var float|int $expired_time */
-    protected $expired_time;
-
     /** @var array|mixed $oauth_data */
     protected $oauth_data;
 
     /** @var string $environment */
     protected $environment;
+
+    /** @var string|null $cached_access_token In-process token cache to avoid redundant DB reads */
+    protected $cached_access_token = null;
+
+    /** @var string|null $cached_token_expires_at Expiry timestamp for the cached access token */
+    protected $cached_token_expires_at = null;
 
     /**
      * Constructor
@@ -54,11 +51,6 @@ class WC_Xendit_PG_API
             ? ($main_settings['api_key_dev'] ?? '') : ($main_settings['api_key'] ?? '');
 
         $this->for_user_id      = $main_settings['on_behalf_of'] ?? '';
-        $this->expired_duration = isset($main_settings['invoice_expire_duration']) ? (int) $main_settings['invoice_expire_duration'] : 0;
-        $this->expired_unit     = $main_settings['invoice_expire_unit'] ?? '';
-
-        // Generating the expired time for the payment.
-        $this->expired_time     = $this->for_user_id ? WC_Xendit_Expired::generateExpiredTime($this->expired_duration, $this->expired_unit) : 0;
 
         // since version 2.27.0
         $oauth_data = WC_Xendit_Oauth::getXenditOAuth();
@@ -83,38 +75,6 @@ class WC_Xendit_PG_API
         return XENDIT_ENV == 'staging'
             ? XENDIT_TPI_GATEWAY_URL_STAGING
             : XENDIT_TPI_GATEWAY_URL_PRODUCTION;
-    }
-
-    /**
-     * @param $body
-     * @param $header
-     * @return mixed
-     * @throws Exception
-     */
-    public function createInvoice($body, $header)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/invoice';
-
-        if ($this->expired_time > 0) {
-            $body["invoice_duration"] = $this->expired_time;
-        }
-
-        $payload = json_encode($body);
-        $default_header = $this->defaultHeader();
-
-        $args = array(
-            'headers' => array_merge($default_header, $header),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT,
-            'body' => $payload
-        );
-
-        try {
-            $response = wp_remote_post($end_point, $args);
-            $this->handleNetworkError($response);
-            return json_decode($response['body'], true);
-        } catch (Exception $e) {
-            throw new Exception(esc_html($e->getMessage()));
-        }
     }
 
     public function createCheckoutSession($body, $header = [])
@@ -166,369 +126,6 @@ class WC_Xendit_PG_API
         } catch (Exception $e) {
             throw new Exception(esc_html($e->getMessage()));
         }
-    }
-
-
-    /**
-     * @param $invoice_id
-     * @return mixed
-     * @throws Exception
-     */
-    public function getInvoice($invoice_id)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/invoice/'.$invoice_id;
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT
-        );
-
-        try {
-            $response = wp_remote_get($end_point, $args);
-            $this->handleNetworkError($response);
-            return json_decode($response['body'], true);
-        } catch (Exception $e) {
-            throw new Exception(esc_html($e->getMessage()));
-        }
-    }
-
-    /*******************************************************************************
-        Credit Cards
-     *******************************************************************************/
-    /**
-     * Send the request to Xendit's API
-     *
-     * @param array $payload
-     * @return object|Exception
-     * @throws Exception
-     */
-    public function createCharge($payload)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/credit-card/charges';
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT,
-            'body' => json_encode($payload),
-            'user-agent' => 'WooCommerce ' . WC()->version
-        );
-
-        try {
-            $response = wp_remote_post($end_point, $args);
-            $this->handleNetworkError($response);
-            return json_decode($response['body'], true);
-        } catch (Exception $e) {
-            throw new Exception(esc_html($e->getMessage()));
-        }
-    }
-
-    /**
-     * Get CC Setting
-     * Note: the return will be arrayed, but if value is boolean (true) json_decode will convert to "1" otherwise if value is boolean (false) json_decode will convert to ""
-     *
-     * @return array|mixed
-     * @throws Exception
-     */
-    public function getCCSettings()
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/settings/credit-card';
-
-        $args = array(
-          'headers' => $this->defaultHeader(),
-          'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT
-        );
-        $response = wp_remote_get($end_point, $args);
-
-        if (is_wp_error($response) || empty($response['body'])) {
-            return array();
-        }
-
-        return json_decode($response['body'], true);
-    }
-
-    /**
-     * @return array|mixed
-     * @throws Exception
-     */
-    public function getMIDSettings()
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/settings/mid';
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT
-        );
-
-        $response = wp_remote_get($end_point, $args);
-
-        if (is_wp_error($response) || empty($response['body'])) {
-            return array();
-        }
-
-        return json_decode($response['body'], true);
-    }
-
-
-    /**
-     * Get invoice settings
-     *
-     * @return array|mixed
-     * @throws Exception
-     */
-    public function getInvoiceSettings()
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/settings/invoice';
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT
-        );
-
-        $response = wp_remote_get($end_point, $args);
-
-        if (is_wp_error($response) || empty($response['body'])) {
-            return array();
-        }
-
-        return json_decode($response['body'], true);
-    }
-
-    /**
-     * Get credit card charge callback data
-     *
-     * @param string $charge_id
-     * @return array
-     * @throws Exception
-     */
-    public function getCharge($charge_id)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/credit-card/charges/'.$charge_id;
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT
-        );
-
-        try {
-            $response = wp_remote_get($end_point, $args);
-            $this->handleNetworkError($response);
-            return json_decode($response['body'], true);
-        } catch (Exception $e) {
-            throw new Exception(esc_html($e->getMessage()));
-        }
-    }
-
-    /**
-     * Get credit card token from webhook payload
-     *
-     * @param string $token
-     * @return mixed
-     * @throws Exception
-     */
-    public function getCCToken(string $token)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/credit-card/token/'.$token;
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT
-        );
-
-        try {
-            $response = wp_remote_get($end_point, $args);
-            $this->handleNetworkError($response);
-            return json_decode($response['body'], true);
-        } catch (Exception $e) {
-            throw new Exception(esc_html($e->getMessage()));
-        }
-    }
-
-    /**
-     * Get hosted 3DS data
-     *
-     * @param string $hosted_3ds_id
-     * @return object
-     * @throws Exception
-     */
-    public function getHostedThreeDS($hosted_3ds_id)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/credit-card/hosted-3ds/' . $hosted_3ds_id;
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT
-        );
-
-        try {
-            $response = wp_remote_get($end_point, $args);
-            $this->handleNetworkError($response);
-            return json_decode($response['body'], true);
-        } catch (Exception $e) {
-            throw new Exception(esc_html($e->getMessage()));
-        }
-    }
-
-    /**
-     * Initiate credit card refund through TPI service
-     *
-     * @param $payload
-     * @param $charge_id
-     * @return mixed
-     * @throws Exception
-     */
-    public function createRefund($payload, $charge_id)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/credit-card/charges/' . $charge_id . '/refund';
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT,
-            'body' => json_encode($payload)
-        );
-        $response = wp_remote_post($end_point, $args);
-        return json_decode($response['body'], true);
-    }
-
-    /**
-     * Get credit card charges option for promotion & installment
-     *
-     * @param $token_id
-     * @param $amount
-     * @param $currency
-     * @return mixed
-     * @throws Exception
-     */
-    public function getChargeOption($token_id, $amount, $currency)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/credit-card/option?token_id='.$token_id.'&amount='.$amount.'&currency='.$currency;
-
-        $args = array(
-            'headers' => $this->defaultHeader(true),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT
-        );
-
-        $response = wp_remote_get($end_point, $args);
-        if (is_wp_error($response)) {
-            return $response;
-        }
-
-        return json_decode($response['body'], true);
-    }
-
-    /*******************************************************************************
-        Tracking & Logging
-     *******************************************************************************/
-
-    /**
-     * @param $payload
-     * @return array|mixed
-     * @throws Exception
-     */
-    public function trackEvent($payload)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/tracking';
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT,
-            'body' => json_encode($payload)
-        );
-
-        $response = wp_remote_post($end_point, $args);
-
-        if (is_wp_error($response) || empty($response['body'])) {
-            return array();
-        }
-
-        return json_decode($response['body'], true);
-    }
-
-    /**
-     * Log metrics to Datadog for monitoring
-     *
-     * @param $body
-     * @return bool
-     * @throws Exception
-     */
-    public function trackMetricCount($body)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/log/metrics/count';
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT,
-            'body' => json_encode($body)
-        );
-
-        try {
-            $response = wp_remote_post($end_point, $args);
-            if (is_wp_error($response)) {
-                return false;
-            }
-
-            $body = json_decode($response['body'], true);
-            if (!empty($body['error_code'])) {
-                return false;
-            }
-
-            return true;
-        } catch (Exception $e) {
-            return false;
-        }
-    }
-
-    /**
-     * Log metrics to Datadog for monitoring
-     *
-     * @param $id
-     * @return bool
-     * @throws Exception
-     */
-    public function acknowledge($ip)
-    {
-        $end_point = $this->tpi_gateway_domain.'/tpi/webhook/acknowledge';
-
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT,
-            'body' => json_encode(array('ip' => $ip))
-        );
-
-        try {
-            $response = wp_remote_post($end_point, $args);
-            if (is_wp_error($response)) {
-                return false;
-            }
-
-            $body = json_decode($response['body'], true);
-            if (!empty($body['error_code'])) {
-                return false;
-            }
-
-            return $body['acknowledge'];
-        } catch (Exception $e) {
-            return false;
-        }
-    }
-
-    /**
-     * @param string $name
-     * @param array $tags
-     * @return array
-     */
-    public function constructMetricPayload(
-        string $name,
-        array $tags = []
-    ): array {
-        return array(
-            'name'              => $name,
-            'additional_tags'   => array_merge(
-                array(
-                    'version' => WC_XENDIT_PG_VERSION,
-                    'is_live' => $this->developmentmode != 'yes'
-                ),
-                $tags
-            )
-        );
     }
 
     /**
@@ -639,14 +236,49 @@ class WC_Xendit_PG_API
             $default_header['Authorization'] = 'Basic '.base64_encode($this->public_api_key.':');
         } else {
             if (!empty($this->oauth_data['refresh_token'])) {
-                $oauthBody = array(
-                    "oauth_data" => $this->oauth_data,
-                    "platform" => "WOOCOMMERCE"
-                );
-                $oauth = $this->getAccessToken($oauthBody);
+                $access_token = null;
+
+                // 1. Instance cache — reuse within the same PHP request
+                if (!empty($this->cached_access_token)
+                    && !empty($this->cached_token_expires_at)
+                    && strtotime($this->cached_token_expires_at) > time()) {
+                    $access_token = $this->cached_access_token;
+                }
+                // 2. Stored token is still valid — skip the HTTP call
+                elseif (!empty($this->oauth_data['access_token'])
+                    && !empty($this->oauth_data['expires_at'])
+                    && strtotime($this->oauth_data['expires_at']) > time()) {
+                    $access_token = $this->oauth_data['access_token'];
+                    $this->cached_access_token     = $access_token;
+                    $this->cached_token_expires_at = $this->oauth_data['expires_at'];
+                }
+                // 3. Token is expired or missing — fetch a new one
+                else {
+                    $oauthBody = array(
+                        "oauth_data" => $this->oauth_data,
+                        "platform"   => "WOOCOMMERCE"
+                    );
+                    $oauth = $this->getAccessToken($oauthBody);
+
+                    $access_token = $oauth['access_token'];
+
+                    // Merge all fields returned by the token endpoint into oauth_data
+                    foreach (['access_token', 'refresh_token', 'expires_at', 'token_type', 'scope'] as $field) {
+                        if (!empty($oauth[$field])) {
+                            $this->oauth_data[$field] = $oauth[$field];
+                        }
+                    }
+
+                    // Persist the refreshed token back to DB
+                    $this->persistOAuthData();
+
+                    // Warm the instance cache
+                    $this->cached_access_token     = $access_token;
+                    $this->cached_token_expires_at = $this->oauth_data['expires_at'] ?? null;
+                }
 
                 $default_header['authorization-type'] = "OAuth";
-                $default_header['Authorization'] = 'Bearer '.$oauth["access_token"];
+                $default_header['Authorization']      = 'Bearer '.$access_token;
             } else {
                 $default_header['authorization-type'] = "ApiKey";
                 $default_header['Authorization'] = 'Basic '.base64_encode($this->secret_api_key.':');
@@ -684,25 +316,28 @@ class WC_Xendit_PG_API
     }
 
     /**
-     * @param $invoice_id
-     * @return array|mixed
-     * @throws Exception
+     * Persist the current (possibly refreshed) oauth_data slice back to the DB.
+     *
+     * Reads the full stored envelope, replaces the active environment slice
+     * (oauth_data_production or oauth_data_development) with the current
+     * $this->oauth_data, and writes the envelope back via WC_Xendit_Oauth.
+     *
+     * @return void
      */
-    public function expiredInvoice($invoice_id)
+    private function persistOAuthData(): void
     {
-        $end_point = $this->tpi_gateway_domain.'/tpi/payment/xendit/invoice/'.$invoice_id.'/expire';
-        $args = array(
-            'headers' => $this->defaultHeader(),
-            'timeout' => WC_Xendit_PG_API::DEFAULT_TIME_OUT,
-            'body' => json_encode(array('platform' => 'WOOCOMMERCE'))
-        );
-
-        $response = wp_remote_post($end_point, $args);
-        if (is_wp_error($response) || empty($response['body'])) {
-            return array();
+        $stored = WC_Xendit_Oauth::getXenditOAuth();
+        if (empty($stored)) {
+            return;
         }
 
-        return json_decode($response['body'], true);
+        $env_key = $this->developmentmode == 'yes'
+            ? 'oauth_data_development'
+            : 'oauth_data_production';
+
+        $stored[$env_key] = $this->oauth_data;
+
+        WC_Xendit_Oauth::updateXenditOAuth(['oauth_data' => $stored]);
     }
 
     /**

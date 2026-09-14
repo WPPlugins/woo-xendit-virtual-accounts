@@ -22,6 +22,7 @@ final class WC_Xendit_Payment_Session_Notification_Handler
      * @param IntegrationNotification           $payload Sanitized webhook payload.
      * @param WC_Xendit_Payment_Session_Gateway|null $gateway Optional gateway instance (defaults to singleton).
      * @return WC_Xendit_Notification_Result
+     * @api
      */
     public static function handle($order, IntegrationNotification $payload, $gateway = null): WC_Xendit_Notification_Result
     {

@@ -182,7 +182,7 @@ class WC_Xendit_Payment_Session_Gateway extends WC_Payment_Gateway
                 $dashboard_url,
                 $app_client_id,
                 $validation_key,
-                home_url(),
+                !empty($this->notification_url) ? $this->notification_url : home_url(),
                 WC_XENDIT_PG_VERSION,
                 $redirect_uri
             ));

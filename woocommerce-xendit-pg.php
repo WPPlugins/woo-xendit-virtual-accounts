@@ -7,7 +7,7 @@ if (!defined('ABSPATH')) {
 Plugin Name: Xendit Payment
 Plugin URI: https://wordpress.org/plugins/woo-xendit-virtual-accounts
 Description: Accept payments with Xendit. Seamlessly integrated into WooCommerce.
-Version: 8.0.0
+Version: 8.1.0
 Requires Plugins: woocommerce
 Text Domain: woo-xendit-virtual-accounts
 Domain Path: /languages
@@ -17,7 +17,7 @@ License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 */
 
-define('WC_XENDIT_PG_VERSION', '8.0.0');
+define('WC_XENDIT_PG_VERSION', '8.1.0');
 define('WC_XENDIT_PG_MAIN_FILE', __FILE__);
 define('WC_XENDIT_PG_PLUGIN_PATH', untrailingslashit(plugin_dir_path(__FILE__)));
 
@@ -61,6 +61,7 @@ function xendit_payment_init()
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-xendit-logger.php';
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-xendit-site-data.php';
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-sanitized-webhook.php';
+                require_once dirname(__FILE__) . '/libs/helpers/class-wc-xendit-jwks-provider.php';
                 require_once dirname(__FILE__) . '/libs/helpers/class-wc-xendit-signature-verifier.php';
                 require_once dirname(__FILE__) . '/libs/class-wc-xendit-helper.php';
                 require_once dirname(__FILE__) . '/libs/class-wc-xendit-payment-session.php';

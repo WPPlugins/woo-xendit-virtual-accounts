@@ -3,7 +3,7 @@ Contributors: tpixendit
 Tags: xendit, payment, payment gateway, payment, southeast asia
 Requires at least: 4.9
 Tested up to: 6.9
-Stable tag: 8.0.0
+Stable tag: 8.1.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -51,6 +51,10 @@ To enrich the eCommerce experience, Xendit-WooCommerce plugin allows secure onli
 8. Adjust your settings and save. You can see the new payment options by viewing your WooCommerce checkout page while you have items in the cart.
 
 == Changelog ==
+= 8.1.0 =
+- Enhancement: Integration notification signatures are now verified and fetched from Xendit's JWKS endpoint
+- Note: The server must allow outbound HTTPS requests, otherwise payment notifications will be rejected
+
 = 8.0.0 =
 - Breaking Changes: Removal for Xendit payment link related logic
 - Breaking Changes: Improving access token request handling for checkout using OAuth

@@ -51,17 +51,22 @@ class WC_Xendit_Signature_Verifier
                 return false;
             }
 
-            $public_keys = self::load_public_keys();
-            if (empty($public_keys)) {
-                WC_Xendit_PG_Logger::log('Session signature verification failed: No public keys available');
-                return false;
+            $public_keys = WC_Xendit_JWKS_Provider::get_public_keys();
+            if (self::verify_with_keys($message, $signature_binary, $public_keys)) {
+                WC_Xendit_PG_Logger::log(sprintf('Session signature verification success for id %s', $integNotif->_id ?? 'unknown'));
+                return true;
             }
 
-            foreach ($public_keys as $public_key_pem) {
-                if (self::verify_ecdsa($message, $signature_binary, $public_key_pem)) {
-                    WC_Xendit_PG_Logger::log(sprintf('Session signature verification success for id %s', $integNotif->_id ?? 'unknown'));
-                    return true;
-                }
+            // Keys may have been rotated since they were cached: refresh once and retry.
+            $refreshed_keys = WC_Xendit_JWKS_Provider::get_public_keys(true);
+            if ($refreshed_keys !== $public_keys && self::verify_with_keys($message, $signature_binary, $refreshed_keys)) {
+                WC_Xendit_PG_Logger::log(sprintf('Session signature verification success after JWKS refresh for id %s', $integNotif->_id ?? 'unknown'));
+                return true;
+            }
+
+            if (empty($public_keys) && empty($refreshed_keys)) {
+                WC_Xendit_PG_Logger::log('Session signature verification failed: No public keys available');
+                return false;
             }
 
             WC_Xendit_PG_Logger::log(sprintf('Session signature verification failed for id %s', $integNotif->_id ?? 'unknown'));
@@ -72,27 +77,21 @@ class WC_Xendit_Signature_Verifier
         }
     }
 
-    private static function load_public_keys()
+    /**
+     * @param string   $message
+     * @param string   $signature_binary
+     * @param string[] $public_keys
+     */
+    private static function verify_with_keys($message, $signature_binary, array $public_keys): bool
     {
-        $key_constant = 'INTEGRATION_NOTIFICATION_SIGNATURE_PUBLIC_KEYS';
-        if (XENDIT_ENV === 'staging') {
-            $key_constant = 'INTEGRATION_NOTIFICATION_SIGNATURE_PUBLIC_KEYS_STAGING';
+        foreach ($public_keys as $public_key_pem) {
+            if (self::verify_ecdsa($message, $signature_binary, $public_key_pem)) {
+                return true;
+            }
         }
-
-        if (!defined($key_constant)) {
-            WC_Xendit_PG_Logger::log('Public key constant not defined');
-            return [];
-        }
-
-        $keys = constant($key_constant);
-        
-        if (!is_array($keys)) {
-            WC_Xendit_PG_Logger::log('Public keys must be an array');
-            return [];
-        }
-
-        return $keys;
+        return false;
     }
+
     private static function verify_ecdsa($message, $signature, $public_key_pem)
     {
         try {
